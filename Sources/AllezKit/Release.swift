@@ -81,14 +81,14 @@ public struct Release {
             print("Dry run: made \(artifact.zip.path); not publishing.")
             return
         }
-        try await publish(
+        let releaseURL = try await publish(
             files: [artifact.zip, artifact.checksum] + extraFiles,
             version: version,
             tag: tag,
             repository: repository,
             remote: remote,
         )
-        print("Published the release, \(tag), on GitHub.")
+        print("Published the release, \(tag), on GitHub: \(releaseURL)")
     }
 
     /// A signed, notarized build, as published.
@@ -484,15 +484,15 @@ public struct Release {
         return checksumFile
     }
 
-    /// Tags the release `tag`, pushes the tag to `remote`, and creates a
-    /// GitHub release of `files`.
+    /// Tags the release `tag`, pushes the tag to `remote`, creates a GitHub
+    /// release of `files`, and returns the release's URL.
     func publish(
         files: [URL],
         version: String,
         tag: String,
         repository: URL,
         remote: String,
-    ) async throws {
+    ) async throws -> String {
         log("Tagging \(tag)")
         try await runCommand(
             ["git", "tag", "-a", tag, "-m", "\(project.name) \(version)"],
@@ -502,12 +502,14 @@ public struct Release {
         try await runCommand(["git", "push", remote, tag], directory: repository, verbose: verbose)
 
         log("Creating a GitHub release")
-        try await runCommand(
-            ["gh", "release", "create", tag]
-                + files.map { $0.path }
-                + ["--title", tag, "--generate-notes"],
-            directory: repository,
-            verbose: verbose,
-        )
+        // gh prints the new release's URL.
+        return try await withProgressDots {
+            try await outputOf(
+                command: ["gh", "release", "create", tag]
+                    + files.map { $0.path }
+                    + ["--title", tag, "--generate-notes"],
+                directory: repository,
+            )
+        }
     }
 }
