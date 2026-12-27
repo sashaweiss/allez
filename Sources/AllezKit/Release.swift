@@ -56,12 +56,13 @@ public struct Release {
         var artifacts: [Artifact] = []
         for product in project.products {
             switch product {
-            case let .swiftPMExecutable(packagePath, product, architectures):
+            case let .swiftPMExecutable(packagePath, product, architectures, minimumMacOS):
                 for architecture in architectures {
                     artifacts.append(try await makeExecutableArtifact(
                         package: repository.appending(path: packagePath),
                         product: product,
                         architecture: architecture,
+                        minimumMacOS: minimumMacOS,
                         version: version,
                         identity: identity,
                         releaseDirectory: releaseDirectory,
@@ -138,7 +139,7 @@ public struct Release {
     func checkArchitectures() async throws {
         for product in project.products {
             switch product {
-            case let .swiftPMExecutable(_, _, architectures):
+            case let .swiftPMExecutable(_, _, architectures, _):
                 for architecture in architectures {
                     try await checkArchitecture(architecture)
                 }
@@ -269,6 +270,7 @@ public struct Release {
         package: URL,
         product: String,
         architecture: Architecture,
+        minimumMacOS: String,
         version: String,
         identity: ReleaseIdentity,
         releaseDirectory: URL,
@@ -286,8 +288,8 @@ public struct Release {
             "release",
             "--product",
             product,
-            "--arch",
-            architecture,
+            "--triple",
+            "\(architecture)-apple-macosx\(minimumMacOS)",
             "--scratch-path",
             releaseDirectory.appending(path: "build/\(architecture)").path,
         ]
@@ -309,34 +311,32 @@ public struct Release {
             )
         }
 
-        let artifactName = "\(project.name)-\(version)-macos-\(architecture)"
-        let artifactDirectory = releaseDirectory.appending(path: artifactName)
-        try? FileManager.default.removeItem(at: artifactDirectory)
-        try FileManager.default.createDirectory(
-            at: artifactDirectory,
-            withIntermediateDirectories: true,
-        )
-        try FileManager.default.copyItem(
-            at: binary,
-            to: artifactDirectory.appending(path: product),
-        )
-        // The executable looks for these beside itself.
-        try await runCommand([
+        let libraries = try await outputOf(command: [
             "xcrun",
             "swift-stdlib-tool",
-            "--copy",
+            "--print",
             "--platform",
             "macosx",
             "--scan-executable",
             binary.path,
-            "--destination",
-            artifactDirectory.path,
-        ], verbose: verbose)
+        ])
+        guard libraries.isEmpty else {
+            throw ReleaseError(
+                "\(product) needs libraries that macOS \(minimumMacOS) lacks; raise its "
+                    + "minimumMacOS.\n\(libraries)",
+            )
+        }
+
+        let architectureDirectory = releaseDirectory.appending(path: architecture)
+        try? FileManager.default.removeItem(at: architectureDirectory)
+        try FileManager.default.createDirectory(
+            at: architectureDirectory,
+            withIntermediateDirectories: true,
+        )
+        let signedBinary = architectureDirectory.appending(path: product)
+        try FileManager.default.copyItem(at: binary, to: signedBinary)
 
         log("Signing for \(architecture)")
-        let signedFiles = try FileManager.default
-            .contentsOfDirectory(at: artifactDirectory, includingPropertiesForKeys: nil)
-            .map { $0.path }
         try await runCommand([
             "codesign",
             "--sign",
@@ -345,27 +345,30 @@ public struct Release {
             "runtime",
             "--timestamp",
             "--force",
-        ] + signedFiles, verbose: verbose)
+            signedBinary.path,
+        ], verbose: verbose)
         try await runCommand([
             "codesign",
             "--verify",
             "--strict",
             "--verbose=2",
-        ] + signedFiles, verbose: verbose)
+            signedBinary.path,
+        ], verbose: verbose)
 
         log("Notarizing for \(architecture)")
-        let zip = releaseDirectory.appending(path: "\(artifactName).zip")
+        let zip = releaseDirectory.appending(
+            path: "\(project.name)-\(version)-macos-\(architecture).zip",
+        )
         try? FileManager.default.removeItem(at: zip)
         try await runCommand([
             "ditto",
             "-c",
             "-k",
             // Leave out extended attributes, which ditto otherwise stores as a
-            // ._<file> files that unzip extracts. The signatures are in the
-            // binaries themselves.
+            // ._<product> file that unzip extracts. The signature is in the
+            // binary itself.
             "--norsrc",
-            "--keepParent",
-            artifactDirectory.path,
+            signedBinary.path,
             zip.path,
         ], verbose: verbose)
         try await notarize(zip: zip, identity: identity)

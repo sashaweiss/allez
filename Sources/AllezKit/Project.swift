@@ -58,12 +58,16 @@ public struct Project: Sendable {
 public enum Product: Sendable {
     /// A command-line executable built with SwiftPM, and signed with the
     /// identity's `signingIdentity`. It must print its version for
-    /// `--version`. Each architecture is its own artifact: a directory of the
-    /// executable and any Swift libraries older versions of macOS lack.
+    /// `--version`. Each architecture is its own artifact.
+    ///
+    /// Swift code may need libraries that macOS lacked before 26. Those aren't
+    /// included, so an executable that needs them can't have a lower
+    /// `minimumMacOS`.
     case swiftPMExecutable(
         packagePath: String,
         product: String,
         architectures: [Architecture] = [.arm64, .x86_64],
+        minimumMacOS: String = "26.0",
     )
 
     /// A Mac app archived with xcodebuild, exported for Developer ID with
