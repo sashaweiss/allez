@@ -73,15 +73,6 @@ public enum Product: Sendable {
 public enum Architecture: String, Sendable {
     case arm64
     case x86_64
-
-    /// This Mac's architecture.
-    static var current: Architecture {
-#if arch(arm64)
-        .arm64
-#else
-        .x86_64
-#endif
-    }
 }
 
 /// Where a project's version is declared.

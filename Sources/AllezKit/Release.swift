@@ -30,6 +30,7 @@ public struct Release {
 
         log("Checking tools")
         try checkTools()
+        try await checkArchitectures()
 
         let identity = try ReleaseIdentity.load(
             file: repository.appending(path: options.identity),
@@ -103,7 +104,7 @@ public struct Release {
         var tools = ["git", "ditto", "xcrun", "shasum", "gh"]
         switch project.product {
         case .swiftPMExecutable:
-            tools += ["swift", "lipo", "codesign"]
+            tools += ["arch", "swift", "lipo", "codesign"]
         case .xcodeApp:
             tools += ["xcodebuild"]
         }
@@ -125,6 +126,34 @@ public struct Release {
             guard isOnPath else {
                 throw ReleaseError("Couldn't find \(tool) on PATH.")
             }
+        }
+    }
+
+    /// Checks that this Mac can run each architecture an executable is built
+    /// for, because builds run their own tools for that architecture.
+    func checkArchitectures() async throws {
+        switch project.product {
+        case let .swiftPMExecutable(_, _, architectures):
+            for architecture in architectures {
+                do {
+                    try await runCommand(
+                        ["arch", "-\(architecture.rawValue)", "/usr/bin/true"],
+                        verbose: verbose,
+                    )
+                } catch is CommandFailedError {
+                    switch architecture {
+                    case .arm64:
+                        throw ReleaseError("Building for arm64 needs an Apple silicon Mac.")
+                    case .x86_64:
+                        throw ReleaseError(
+                            "Building for x86_64 needs Rosetta. To install it, run "
+                                + "`softwareupdate --install-rosetta`.",
+                        )
+                    }
+                }
+            }
+        case .xcodeApp:
+            break
         }
     }
 
@@ -259,12 +288,9 @@ public struct Release {
         )
         let binary = URL(filePath: binPath).appending(path: product)
 
-        // This Mac may not be able to run other architectures.
-        if architecture == Architecture.current.rawValue {
-            let builtVersion = try await outputOf(command: [binary.path, "--version"])
-            guard builtVersion == version else {
-                throw ReleaseError("The build says it's version \(builtVersion), not \(version).")
-            }
+        let builtVersion = try await outputOf(command: [binary.path, "--version"])
+        guard builtVersion == version else {
+            throw ReleaseError("The build says it's version \(builtVersion), not \(version).")
         }
         let builtArchitectures = try await outputOf(command: ["lipo", "-archs", binary.path])
         guard builtArchitectures == architecture else {
