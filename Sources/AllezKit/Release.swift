@@ -299,16 +299,34 @@ public struct Release {
             )
         }
 
-        let architectureDirectory = releaseDirectory.appending(path: architecture)
-        try? FileManager.default.removeItem(at: architectureDirectory)
+        let artifactName = "\(project.name)-\(version)-macos-\(architecture)"
+        let artifactDirectory = releaseDirectory.appending(path: artifactName)
+        try? FileManager.default.removeItem(at: artifactDirectory)
         try FileManager.default.createDirectory(
-            at: architectureDirectory,
+            at: artifactDirectory,
             withIntermediateDirectories: true,
         )
-        let signedBinary = architectureDirectory.appending(path: product)
-        try FileManager.default.copyItem(at: binary, to: signedBinary)
+        try FileManager.default.copyItem(
+            at: binary,
+            to: artifactDirectory.appending(path: product),
+        )
+        // The executable looks for these beside itself.
+        try await runCommand([
+            "xcrun",
+            "swift-stdlib-tool",
+            "--copy",
+            "--platform",
+            "macosx",
+            "--scan-executable",
+            binary.path,
+            "--destination",
+            artifactDirectory.path,
+        ], verbose: verbose)
 
         log("Signing for \(architecture)")
+        let signedFiles = try FileManager.default
+            .contentsOfDirectory(at: artifactDirectory, includingPropertiesForKeys: nil)
+            .map { $0.path }
         try await runCommand([
             "codesign",
             "--sign",
@@ -317,30 +335,27 @@ public struct Release {
             "runtime",
             "--timestamp",
             "--force",
-            signedBinary.path,
-        ], verbose: verbose)
+        ] + signedFiles, verbose: verbose)
         try await runCommand([
             "codesign",
             "--verify",
             "--strict",
             "--verbose=2",
-            signedBinary.path,
-        ], verbose: verbose)
+        ] + signedFiles, verbose: verbose)
 
         log("Notarizing for \(architecture)")
-        let zip = releaseDirectory.appending(
-            path: "\(project.name)-\(version)-macos-\(architecture).zip",
-        )
+        let zip = releaseDirectory.appending(path: "\(artifactName).zip")
         try? FileManager.default.removeItem(at: zip)
         try await runCommand([
             "ditto",
             "-c",
             "-k",
             // Leave out extended attributes, which ditto otherwise stores as a
-            // ._<product> file that unzip extracts. The signature is in the
-            // binary itself.
+            // ._<file> files that unzip extracts. The signatures are in the
+            // binaries themselves.
             "--norsrc",
-            signedBinary.path,
+            "--keepParent",
+            artifactDirectory.path,
             zip.path,
         ], verbose: verbose)
         try await notarize(zip: zip, identity: identity)

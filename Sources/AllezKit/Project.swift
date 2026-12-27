@@ -57,7 +57,8 @@ public struct Project: Sendable {
 public enum Product: Sendable {
     /// A command-line executable built with SwiftPM, and signed with the
     /// identity's `signingIdentity`. It must print its version for
-    /// `--version`. Each architecture is its own artifact.
+    /// `--version`. Each architecture is its own artifact: a directory of the
+    /// executable and any Swift libraries older versions of macOS lack.
     case swiftPMExecutable(
         packagePath: String,
         product: String,
