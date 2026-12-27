@@ -9,7 +9,8 @@ public struct Project: Sendable {
 
     public var versionSource: VersionSource
 
-    public var product: Product
+    /// What to build, in order. All of it goes in one GitHub release.
+    public var products: [Product]
 
     /// The command that tests the project, run from the repository root before
     /// building. It's given a directory to build tests in, apart from the
@@ -19,21 +20,21 @@ public struct Project: Sendable {
     /// Tools the tests need on `PATH`, besides those the release itself needs.
     public var testTools: [String]
 
-    /// Files to attach to the GitHub release besides the artifact, given the
+    /// Files to attach to the GitHub release besides the artifacts, given the
     /// repository root. Found before building, so missing files fail early.
     public var extraReleaseFiles: @Sendable (_ repository: URL) throws -> [URL]
 
     public init(
         name: String,
         versionSource: VersionSource,
-        product: Product,
+        products: [Product],
         testCommand: (@Sendable (_ buildDirectory: URL) -> [String])? = nil,
         testTools: [String] = [],
         extraReleaseFiles: @escaping @Sendable (_ repository: URL) throws -> [URL] = { _ in [] },
     ) {
         self.name = name
         self.versionSource = versionSource
-        self.product = product
+        self.products = products
         self.testCommand = testCommand
         self.testTools = testTools
         self.extraReleaseFiles = extraReleaseFiles

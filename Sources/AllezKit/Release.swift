@@ -54,26 +54,28 @@ public struct Release {
         }
 
         var artifacts: [Artifact] = []
-        switch project.product {
-        case let .swiftPMExecutable(packagePath, product, architectures):
-            for architecture in architectures {
-                artifacts.append(try await makeExecutableArtifact(
-                    package: repository.appending(path: packagePath),
-                    product: product,
-                    architecture: architecture,
+        for product in project.products {
+            switch product {
+            case let .swiftPMExecutable(packagePath, product, architectures):
+                for architecture in architectures {
+                    artifacts.append(try await makeExecutableArtifact(
+                        package: repository.appending(path: packagePath),
+                        product: product,
+                        architecture: architecture,
+                        version: version,
+                        identity: identity,
+                        releaseDirectory: releaseDirectory,
+                    ))
+                }
+            case let .xcodeApp(projectPath, scheme):
+                artifacts.append(try await makeAppArtifact(
+                    xcodeProject: repository.appending(path: projectPath),
+                    scheme: scheme,
                     version: version,
                     identity: identity,
                     releaseDirectory: releaseDirectory,
                 ))
             }
-        case let .xcodeApp(projectPath, scheme):
-            artifacts.append(try await makeAppArtifact(
-                xcodeProject: repository.appending(path: projectPath),
-                scheme: scheme,
-                version: version,
-                identity: identity,
-                releaseDirectory: releaseDirectory,
-            ))
         }
 
         guard !options.dryRun else {
@@ -102,11 +104,13 @@ public struct Release {
     /// Checks that the tools the release runs are on `PATH`.
     func checkTools() throws {
         var tools = ["git", "ditto", "xcrun", "shasum", "gh"]
-        switch project.product {
-        case .swiftPMExecutable:
-            tools += ["arch", "swift", "lipo", "codesign"]
-        case .xcodeApp:
-            tools += ["xcodebuild"]
+        for product in project.products {
+            switch product {
+            case .swiftPMExecutable:
+                tools += ["arch", "swift", "lipo", "codesign"]
+            case .xcodeApp:
+                tools += ["xcodebuild"]
+            }
         }
         switch project.versionSource {
         case .xcconfig,
@@ -132,28 +136,34 @@ public struct Release {
     /// Checks that this Mac can run each architecture an executable is built
     /// for, because builds run their own tools for that architecture.
     func checkArchitectures() async throws {
-        switch project.product {
-        case let .swiftPMExecutable(_, _, architectures):
-            for architecture in architectures {
-                do {
-                    try await runCommand(
-                        ["arch", "-\(architecture.rawValue)", "/usr/bin/true"],
-                        verbose: verbose,
-                    )
-                } catch is CommandFailedError {
-                    switch architecture {
-                    case .arm64:
-                        throw ReleaseError("Building for arm64 needs an Apple silicon Mac.")
-                    case .x86_64:
-                        throw ReleaseError(
-                            "Building for x86_64 needs Rosetta. To install it, run "
-                                + "`softwareupdate --install-rosetta`.",
-                        )
-                    }
+        for product in project.products {
+            switch product {
+            case let .swiftPMExecutable(_, _, architectures):
+                for architecture in architectures {
+                    try await checkArchitecture(architecture)
                 }
+            case .xcodeApp:
+                break
             }
-        case .xcodeApp:
-            break
+        }
+    }
+
+    private func checkArchitecture(_ architecture: Architecture) async throws {
+        do {
+            try await runCommand(
+                ["arch", "-\(architecture.rawValue)", "/usr/bin/true"],
+                verbose: verbose,
+            )
+        } catch is CommandFailedError {
+            switch architecture {
+            case .arm64:
+                throw ReleaseError("Building for arm64 needs an Apple silicon Mac.")
+            case .x86_64:
+                throw ReleaseError(
+                    "Building for x86_64 needs Rosetta. To install it, run "
+                        + "`softwareupdate --install-rosetta`.",
+                )
+            }
         }
     }
 
@@ -411,6 +421,8 @@ public struct Release {
             "-derivedDataPath",
             buildDirectory.appending(path: "DerivedData").path,
             "-allowProvisioningUpdates",
+            // Otherwise, build plugins fail until they're trusted in Xcode.
+            "-skipPackagePluginValidation",
         ], verbose: verbose)
 
         // Automatic signing picks the Developer ID identity from the export
