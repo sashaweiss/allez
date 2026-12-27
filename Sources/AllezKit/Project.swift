@@ -48,7 +48,8 @@ public struct Project: Sendable {
             discussion: """
             The version comes from \(versionSource.location). The release is \
             tagged v<version>, and published to GitHub. Builds and artifacts go \
-            in release/.
+            in release/. If there's a CHANGELOG.md, the release's notes come from \
+            its "## <version>" section.
             """,
         )
     }

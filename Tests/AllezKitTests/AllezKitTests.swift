@@ -38,3 +38,45 @@ func decodesIdentity() throws {
         try ReleaseIdentity.decode(data: Data(#"{"signingIdentity": "A"}"#.utf8))
     }
 }
+
+@Test
+func parsesChangelog() {
+    let contents = """
+    # Changelog
+
+    ## 0.3.0 (2026-12-27)
+
+    - One
+
+    ### Fixes
+
+    - Two
+
+    ## 0.2.0
+
+    ## 0.1.0
+    - Three
+    """
+    let notes = { (version: String) in
+        Changelog.parseNotes(contents: contents, version: version)
+    }
+    #expect(notes("0.3.0") == "- One\n\n### Fixes\n\n- Two")
+    #expect(notes("0.2.0") == nil)
+    #expect(notes("0.1.0") == "- Three")
+    #expect(notes("0.1") == nil)
+}
+
+@Test
+func findsChangelog() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    #expect(try Changelog.notes(repository: directory, version: "1.0.0") == nil)
+
+    let file = directory.appending(path: "CHANGELOG.md")
+    try "## 1.0.0\n- One\n".write(to: file, atomically: true, encoding: .utf8)
+    #expect(try Changelog.notes(repository: directory, version: "1.0.0") == "- One")
+    #expect(throws: ReleaseError.self) {
+        try Changelog.notes(repository: directory, version: "1.1.0")
+    }
+}

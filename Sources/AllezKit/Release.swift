@@ -42,6 +42,7 @@ public struct Release {
         log("Checking the repository")
         let remote = try await findRemote(repository: repository)
         try await checkRepository(repository: repository, remote: remote, tag: tag)
+        let notes = try Changelog.notes(repository: repository, version: version)
         let extraFiles = try project.extraReleaseFiles(repository)
 
         if let testCommand = project.testCommand {
@@ -86,6 +87,7 @@ public struct Release {
         }
         let releaseURL = try await publish(
             files: artifacts.flatMap { [$0.zip, $0.checksum] } + extraFiles,
+            notes: notes,
             version: version,
             tag: tag,
             repository: repository,
@@ -544,9 +546,11 @@ public struct Release {
     }
 
     /// Tags the release `tag`, pushes the tag to `remote`, creates a GitHub
-    /// release of `files`, and returns the release's URL.
+    /// release of `files`, and returns the release's URL. Any `notes` go above
+    /// those GitHub generates.
     func publish(
         files: [URL],
+        notes: String?,
         version: String,
         tag: String,
         repository: URL,
@@ -566,7 +570,8 @@ public struct Release {
             try await outputOf(
                 command: ["gh", "release", "create", tag]
                     + files.map { $0.path }
-                    + ["--title", tag, "--generate-notes"],
+                    + ["--title", tag, "--generate-notes"]
+                    + (notes.map { ["--notes", $0] } ?? []),
                 directory: repository,
             )
         }
