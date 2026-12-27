@@ -56,13 +56,32 @@ public struct Project: Sendable {
 /// What a project builds for release.
 public enum Product: Sendable {
     /// A command-line executable built with SwiftPM, and signed with the
-    /// identity's `signingIdentity`. It's built for this Mac's architecture,
-    /// and must print its version for `--version`.
-    case swiftPMExecutable(packagePath: String, product: String)
+    /// identity's `signingIdentity`. It must print its version for
+    /// `--version`. Each architecture is its own artifact.
+    case swiftPMExecutable(
+        packagePath: String,
+        product: String,
+        architectures: [Architecture] = [.arm64, .x86_64],
+    )
 
     /// A Mac app archived with xcodebuild, exported for Developer ID with
     /// automatic signing, and stapled.
     case xcodeApp(projectPath: String, scheme: String)
+}
+
+/// A Mac architecture, by the name `swift build` and `lipo` use.
+public enum Architecture: String, Sendable {
+    case arm64
+    case x86_64
+
+    /// This Mac's architecture.
+    static var current: Architecture {
+#if arch(arm64)
+        .arm64
+#else
+        .x86_64
+#endif
+    }
 }
 
 /// Where a project's version is declared.

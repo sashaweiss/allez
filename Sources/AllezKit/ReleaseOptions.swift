@@ -15,12 +15,6 @@ public struct ReleaseOptions: ParsableArguments {
     ))
     var remote: String?
 
-    @Option(help: ArgumentHelp(
-        "for executables, the architecture to release, which this Mac must build for",
-        valueName: "architecture",
-    ))
-    var architecture = "arm64"
-
     @Flag(help: "do everything but tag and publish")
     var dryRun = false
 

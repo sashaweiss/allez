@@ -36,12 +36,7 @@ public struct Release {
         )
         let version = try await readVersion(repository: repository)
         let tag = "v\(version)"
-        switch project.product {
-        case .swiftPMExecutable:
-            print("Releasing \(project.name) \(version) for \(options.architecture)")
-        case .xcodeApp:
-            print("Releasing \(project.name) \(version)")
-        }
+        print("Releasing \(project.name) \(version)")
 
         log("Checking the repository")
         let remote = try await findRemote(repository: repository)
@@ -57,32 +52,36 @@ public struct Release {
             )
         }
 
-        let artifact: Artifact
+        var artifacts: [Artifact] = []
         switch project.product {
-        case let .swiftPMExecutable(packagePath, product):
-            artifact = try await makeExecutableArtifact(
-                package: repository.appending(path: packagePath),
-                product: product,
-                version: version,
-                identity: identity,
-                releaseDirectory: releaseDirectory,
-            )
+        case let .swiftPMExecutable(packagePath, product, architectures):
+            for architecture in architectures {
+                artifacts.append(try await makeExecutableArtifact(
+                    package: repository.appending(path: packagePath),
+                    product: product,
+                    architecture: architecture,
+                    version: version,
+                    identity: identity,
+                    releaseDirectory: releaseDirectory,
+                ))
+            }
         case let .xcodeApp(projectPath, scheme):
-            artifact = try await makeAppArtifact(
+            artifacts.append(try await makeAppArtifact(
                 xcodeProject: repository.appending(path: projectPath),
                 scheme: scheme,
                 version: version,
                 identity: identity,
                 releaseDirectory: releaseDirectory,
-            )
+            ))
         }
 
         guard !options.dryRun else {
-            print("Dry run: made \(artifact.zip.path); not publishing.")
+            let zips = artifacts.map { $0.zip.path }.joined(separator: ", ")
+            print("Dry run: made \(zips); not publishing.")
             return
         }
         let releaseURL = try await publish(
-            files: [artifact.zip, artifact.checksum] + extraFiles,
+            files: artifacts.flatMap { [$0.zip, $0.checksum] } + extraFiles,
             version: version,
             tag: tag,
             repository: repository,
@@ -225,16 +224,17 @@ public struct Release {
 
     // MARK: - Executables
 
-    /// Builds, signs, and notarizes an executable for `options.architecture`,
-    /// in `releaseDirectory`.
+    /// Builds, signs, and notarizes an executable for `architecture`, in
+    /// `releaseDirectory`.
     func makeExecutableArtifact(
         package: URL,
         product: String,
+        architecture: Architecture,
         version: String,
         identity: ReleaseIdentity,
         releaseDirectory: URL,
     ) async throws -> Artifact {
-        let architecture = options.architecture
+        let architecture = architecture.rawValue
         guard let signingIdentity = identity.signingIdentity else {
             throw ReleaseError("The release identity has no signingIdentity.")
         }
@@ -247,6 +247,8 @@ public struct Release {
             "release",
             "--product",
             product,
+            "--arch",
+            architecture,
             "--scratch-path",
             releaseDirectory.appending(path: "build/\(architecture)").path,
         ]
@@ -257,12 +259,13 @@ public struct Release {
         )
         let binary = URL(filePath: binPath).appending(path: product)
 
-        let builtVersion = try await outputOf(command: [binary.path, "--version"])
-        guard builtVersion == version else {
-            throw ReleaseError("The build says it's version \(builtVersion), not \(version).")
+        // This Mac may not be able to run other architectures.
+        if architecture == Architecture.current.rawValue {
+            let builtVersion = try await outputOf(command: [binary.path, "--version"])
+            guard builtVersion == version else {
+                throw ReleaseError("The build says it's version \(builtVersion), not \(version).")
+            }
         }
-        // Builds are for this Mac's architecture, so each architecture is
-        // released from a Mac with it.
         let builtArchitectures = try await outputOf(command: ["lipo", "-archs", binary.path])
         guard builtArchitectures == architecture else {
             throw ReleaseError(
