@@ -4,8 +4,8 @@ import System
 
 /// A command that exited unsuccessfully.
 struct CommandFailedError: Error, CustomStringConvertible {
-    var command: [String]
-    var status: TerminationStatus
+    let command: [String]
+    let status: TerminationStatus
 
     var description: String {
         "`\(command.joined(separator: " "))` failed: \(status)"

@@ -12,13 +12,13 @@ struct ReleaseIdentity: Decodable, Equatable {
     /// Settings > Accounts > Manage Certificates. List them with `security
     /// find-identity -v -p codesigning`. Only executables need one; apps are
     /// signed automatically on export.
-    var signingIdentity: String?
+    let signingIdentity: String?
 
     /// Credentials saved to the keychain under a profile name with `xcrun
     /// notarytool store-credentials <profile> --apple-id <email> --team-id
     /// <team>`, which asks for an app-specific password. Check one with `xcrun
     /// notarytool history --keychain-profile <profile>`.
-    var notaryProfile: String
+    let notaryProfile: String
 
     static func load(file: URL) throws -> ReleaseIdentity {
         guard FileManager.default.fileExists(atPath: file.path) else {

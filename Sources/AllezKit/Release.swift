@@ -2,7 +2,7 @@ import Foundation
 
 /// A problem that stops the release.
 public struct ReleaseError: Error, CustomStringConvertible {
-    public var description: String
+    public let description: String
 
     public init(_ description: String) {
         self.description = description
@@ -12,8 +12,8 @@ public struct ReleaseError: Error, CustomStringConvertible {
 /// Releases a project: checks the repository, tests, builds, signs,
 /// notarizes, tags, and publishes to GitHub.
 public struct Release {
-    var project: Project
-    var options: ReleaseOptions
+    let project: Project
+    let options: ReleaseOptions
 
     var verbose: Bool { options.verbose }
 
@@ -44,6 +44,10 @@ public struct Release {
         try await checkRepository(repository: repository, remote: remote, tag: tag)
         let notes = try Changelog.notes(repository: repository, version: version)
         let extraFiles = try project.extraReleaseFiles(repository)
+        let fileNames = project.products.map { $0.fileName(version) }
+        guard Set(fileNames).count == fileNames.count else {
+            throw ReleaseError("Some products have the same file name.")
+        }
 
         if let testCommand = project.testCommand {
             log("Testing")
@@ -54,39 +58,42 @@ public struct Release {
             )
         }
 
-        var artifacts: [Artifact] = []
+        var zips: [URL] = []
         for product in project.products {
-            switch product {
-            case let .swiftPMExecutable(packagePath, product, architectures, minimumMacOS):
-                for architecture in architectures {
-                    artifacts.append(try await makeExecutableArtifact(
-                        package: repository.appending(path: packagePath),
-                        product: product,
-                        architecture: architecture,
-                        minimumMacOS: minimumMacOS,
-                        version: version,
-                        identity: identity,
-                        releaseDirectory: releaseDirectory,
-                    ))
-                }
-            case let .xcodeApp(projectPath, scheme):
-                artifacts.append(try await makeAppArtifact(
-                    xcodeProject: repository.appending(path: projectPath),
-                    scheme: scheme,
+            let zip = releaseDirectory.appending(path: "\(product.fileName(version)).zip")
+            switch product.artifact {
+            case let .swiftPMExecutable(packagePath, product, architecture, minimumMacOS):
+                try await makeExecutable(
+                    package: repository.appending(path: packagePath),
+                    product: product,
+                    architecture: architecture,
+                    minimumMacOS: minimumMacOS,
                     version: version,
                     identity: identity,
                     releaseDirectory: releaseDirectory,
-                ))
+                    zip: zip,
+                )
+            case let .xcodeApp(projectPath, scheme):
+                try await makeApp(
+                    xcodeProject: repository.appending(path: projectPath),
+                    scheme: scheme,
+                    identity: identity,
+                    releaseDirectory: releaseDirectory,
+                    zip: zip,
+                )
             }
+            zips.append(zip)
         }
 
         guard !options.dryRun else {
-            let zips = artifacts.map { $0.zip.path }.joined(separator: ", ")
-            print("Dry run: made \(zips); not publishing.")
+            let paths = zips.map { $0.path }.joined(separator: ", ")
+            print("Dry run: made \(paths); not publishing.")
             return
         }
         let releaseURL = try await publish(
-            files: artifacts.flatMap { [$0.zip, $0.checksum] } + extraFiles,
+            assets: zip(zips, project.products).map { zip, product in
+                Self.assetArgument(file: zip, displayName: product.displayName)
+            } + extraFiles.map { $0.path },
             notes: notes,
             version: version,
             tag: tag,
@@ -96,19 +103,13 @@ public struct Release {
         print("Published the release, \(tag), on GitHub: \(releaseURL)")
     }
 
-    /// A signed, notarized build, as published.
-    struct Artifact {
-        var zip: URL
-        var checksum: URL
-    }
-
     // MARK: - Checks
 
     /// Checks that the tools the release runs are on `PATH`.
     func checkTools() throws {
-        var tools = ["git", "ditto", "xcrun", "shasum", "gh"]
+        var tools = ["git", "ditto", "xcrun", "gh"]
         for product in project.products {
-            switch product {
+            switch product.artifact {
             case .swiftPMExecutable:
                 tools += ["arch", "swift", "lipo", "codesign"]
             case .xcodeApp:
@@ -140,11 +141,9 @@ public struct Release {
     /// for, because builds run their own tools for that architecture.
     func checkArchitectures() async throws {
         for product in project.products {
-            switch product {
-            case let .swiftPMExecutable(_, _, architectures, _):
-                for architecture in architectures {
-                    try await checkArchitecture(architecture)
-                }
+            switch product.artifact {
+            case let .swiftPMExecutable(_, _, architecture, _):
+                try await checkArchitecture(architecture)
             case .xcodeApp:
                 break
             }
@@ -267,8 +266,8 @@ public struct Release {
     // MARK: - Executables
 
     /// Builds, signs, and notarizes an executable for `architecture`, in
-    /// `releaseDirectory`.
-    func makeExecutableArtifact(
+    /// `releaseDirectory`, and zips it to `zip`.
+    func makeExecutable(
         package: URL,
         product: String,
         architecture: Architecture,
@@ -276,7 +275,8 @@ public struct Release {
         version: String,
         identity: ReleaseIdentity,
         releaseDirectory: URL,
-    ) async throws -> Artifact {
+        zip: URL,
+    ) async throws {
         let architecture = architecture.rawValue
         guard let signingIdentity = identity.signingIdentity else {
             throw ReleaseError("The release identity has no signingIdentity.")
@@ -358,9 +358,6 @@ public struct Release {
         ], verbose: verbose)
 
         log("Notarizing for \(architecture)")
-        let zip = releaseDirectory.appending(
-            path: "\(project.name)-\(version)-macos-\(architecture).zip",
-        )
         try? FileManager.default.removeItem(at: zip)
         try await runCommand([
             "ditto",
@@ -374,21 +371,19 @@ public struct Release {
             zip.path,
         ], verbose: verbose)
         try await notarize(zip: zip, identity: identity)
-
-        return Artifact(zip: zip, checksum: try await writeChecksum(zip: zip))
     }
 
     // MARK: - Apps
 
     /// Archives an app, exports it for Developer ID, and notarizes and staples
-    /// it, in `releaseDirectory`.
-    func makeAppArtifact(
+    /// it, in `releaseDirectory`, and zips it to `zip`.
+    func makeApp(
         xcodeProject: URL,
         scheme: String,
-        version: String,
         identity: ReleaseIdentity,
         releaseDirectory: URL,
-    ) async throws -> Artifact {
+        zip: URL,
+    ) async throws {
         let settings = try await xcodeBuildSettings(xcodeProject: xcodeProject, scheme: scheme)
         guard let teamID = settings["DEVELOPMENT_TEAM"] else {
             throw ReleaseError("The project has no DEVELOPMENT_TEAM.")
@@ -458,7 +453,6 @@ public struct Release {
         try FileManager.default.moveItem(at: exportDirectory.appending(path: appName), to: app)
 
         log("Notarizing")
-        let zip = releaseDirectory.appending(path: "\(project.name)-\(version)-macos.zip")
         try await zipApp(app: app, zip: zip)
         try await notarize(zip: zip, identity: identity)
 
@@ -466,8 +460,6 @@ public struct Release {
         log("Stapling")
         try await runCommand(["xcrun", "stapler", "staple", app.path], verbose: verbose)
         try await zipApp(app: app, zip: zip)
-
-        return Artifact(zip: zip, checksum: try await writeChecksum(zip: zip))
     }
 
     /// Returns the Release build settings of `scheme` in `xcodeProject`.
@@ -484,7 +476,7 @@ public struct Release {
             "Release",
         ])
         struct Target: Decodable {
-            var buildSettings: [String: String]
+            let buildSettings: [String: String]
         }
         let targets = try JSONDecoder().decode([Target].self, from: Data(json.utf8))
         return targets.first?.buildSettings ?? [:]
@@ -517,8 +509,8 @@ public struct Release {
             ])
         }
         struct Submission: Decodable {
-            var id: String
-            var status: String
+            let id: String
+            let status: String
         }
         let result = try JSONDecoder().decode(Submission.self, from: Data(submission.utf8))
         guard result.status == "Accepted" else {
@@ -534,22 +526,16 @@ public struct Release {
         }
     }
 
-    /// Writes a SHA-256 checksum file for `zip`, and returns it.
-    func writeChecksum(zip: URL) async throws -> URL {
-        let checksum = try await outputOf(
-            command: ["shasum", "-a", "256", zip.lastPathComponent],
-            directory: zip.deletingLastPathComponent(),
-        )
-        let checksumFile = zip.appendingPathExtension("sha256")
-        try (checksum + "\n").write(to: checksumFile, atomically: true, encoding: .utf8)
-        return checksumFile
+    /// Returns how to give `file` to `gh release create`.
+    static func assetArgument(file: URL, displayName: String?) -> String {
+        file.path + (displayName.map { "#\($0)" } ?? "")
     }
 
     /// Tags the release `tag`, pushes the tag to `remote`, creates a GitHub
-    /// release of `files`, and returns the release's URL. Any `notes` go above
+    /// release of `assets`, and returns the release's URL. Any `notes` go above
     /// those GitHub generates.
     func publish(
-        files: [URL],
+        assets: [String],
         notes: String?,
         version: String,
         tag: String,
@@ -569,7 +555,7 @@ public struct Release {
         return try await withProgressDots {
             try await outputOf(
                 command: ["gh", "release", "create", tag]
-                    + files.map { $0.path }
+                    + assets
                     + ["--title", tag, "--generate-notes"]
                     + (notes.map { ["--notes", $0] } ?? []),
                 directory: repository,

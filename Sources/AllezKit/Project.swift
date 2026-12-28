@@ -4,25 +4,25 @@ import Foundation
 /// A project to release: what it builds, where its version lives, and how
 /// it's tested. Paths are relative to the repository root.
 public struct Project: Sendable {
-    /// The project's name, used in tag messages and artifact names.
-    public var name: String
+    /// The project's name, used in tag messages.
+    public let name: String
 
-    public var versionSource: VersionSource
+    public let versionSource: VersionSource
 
     /// What to build, in order. All of it goes in one GitHub release.
-    public var products: [Product]
+    public let products: [Product]
 
     /// The command that tests the project, run from the repository root before
     /// building. It's given a directory to build tests in, apart from the
     /// release build.
-    public var testCommand: (@Sendable (_ buildDirectory: URL) -> [String])?
+    public let testCommand: (@Sendable (_ buildDirectory: URL) -> [String])?
 
     /// Tools the tests need on `PATH`, besides those the release itself needs.
-    public var testTools: [String]
+    public let testTools: [String]
 
     /// Files to attach to the GitHub release besides the artifacts, given the
     /// repository root. Found before building, so missing files fail early.
-    public var extraReleaseFiles: @Sendable (_ repository: URL) throws -> [URL]
+    public let extraReleaseFiles: @Sendable (_ repository: URL) throws -> [URL]
 
     public init(
         name: String,
@@ -55,11 +55,36 @@ public struct Project: Sendable {
     }
 }
 
-/// What a project builds for release.
-public enum Product: Sendable {
+// MARK: -
+
+/// A descriptive wrapper around an artifact attached to a GitHub release.
+public struct Product: Sendable {
+    /// File name for the zip (without `.zip`).
+    public let fileName: @Sendable (_ version: String) -> String
+
+    /// The display name for this zip in the GitHub release.
+    public let displayName: String?
+
+    public let artifact: Artifact
+
+    public init(
+        fileName: @escaping @Sendable (_ version: String) -> String,
+        displayName: String? = nil,
+        artifact: Artifact,
+    ) {
+        self.fileName = fileName
+        self.displayName = displayName
+        self.artifact = artifact
+    }
+}
+
+// MARK: -
+
+/// A built artifact attached to a release.
+public enum Artifact: Sendable {
     /// A command-line executable built with SwiftPM, and signed with the
     /// identity's `signingIdentity`. It must print its version for
-    /// `--version`. Each architecture is its own artifact.
+    /// `--version`.
     ///
     /// Swift code may need libraries that macOS lacked before 26. Those aren't
     /// included, so an executable that needs them can't have a lower
@@ -67,7 +92,7 @@ public enum Product: Sendable {
     case swiftPMExecutable(
         packagePath: String,
         product: String,
-        architectures: [Architecture] = [.arm64, .x86_64],
+        architecture: Architecture,
         minimumMacOS: String = "26.0",
     )
 
@@ -76,11 +101,15 @@ public enum Product: Sendable {
     case xcodeApp(projectPath: String, scheme: String)
 }
 
+// MARK: -
+
 /// A Mac architecture, by the name `swift build` and `lipo` use.
 public enum Architecture: String, Sendable {
     case arm64
     case x86_64
 }
+
+// MARK: -
 
 /// Where a project's version is declared.
 public enum VersionSource: Sendable {

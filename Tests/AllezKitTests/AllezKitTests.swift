@@ -80,3 +80,11 @@ func findsChangelog() throws {
         try Changelog.notes(repository: directory, version: "1.1.0")
     }
 }
+
+@Test
+func labelsAssets() {
+    let zip = URL(filePath: "/tmp/foo-1.0.0.zip")
+    #expect(Release.assetArgument(file: zip, displayName: nil) == "/tmp/foo-1.0.0.zip")
+    #expect(Release.assetArgument(file: zip, displayName: "Foo for Mac")
+        == "/tmp/foo-1.0.0.zip#Foo for Mac")
+}
